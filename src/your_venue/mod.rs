@@ -607,17 +607,6 @@ impl Deriverse {
         }
 
         let marginal_px = if buy {
-            eprintln!(
-                "amt={} out={} marginal_px={} final_amm_px={} last_line_px={:?} fee_rate={} rem={}",
-                request.amount,
-                client_tokens.value,
-                marginal_px,
-                amm.get_reversed_amm_px(0)?,
-                last_line_px,
-                fee_rate,
-                remaining_sum.value,
-            );
-
             let final_amm_px = amm.get_reversed_amm_px(0)?;
 
             if amm.k == 0 || amm.a_tokens == 0 {
@@ -625,10 +614,7 @@ impl Deriverse {
                     "Quote is called on inactive market",
                 )))?
             } else {
-                match last_line_px {
-                    Some(lpx) => final_amm_px.max(lpx),
-                    None => final_amm_px,
-                }
+                final_amm_px
             }
         } else {
             let final_amm_px = amm.get_amm_px(0i64, OrderSide::Bid)?;
@@ -638,10 +624,7 @@ impl Deriverse {
                     "Quote is called on inactive market",
                 )))?
             } else {
-                match last_line_px {
-                    Some(lpx) => final_amm_px.min(lpx),
-                    None => final_amm_px,
-                }
+                final_amm_px
             }
         };
 

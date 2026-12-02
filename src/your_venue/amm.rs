@@ -118,7 +118,9 @@ impl DeriverseAmm {
                         )))?
                         .max(0) as i64;
 
-                    if sum > 0 && (new_a_tokens * (self.b_tokens.value + sum) as i128) < self.k {
+                    if sum > 0
+                        && (new_a_tokens * (self.b_tokens.value as i128 + sum as i128)) < self.k
+                    {
                         sum += 1;
                     }
 

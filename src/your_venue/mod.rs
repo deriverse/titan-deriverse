@@ -607,6 +607,17 @@ impl Deriverse {
         }
 
         let marginal_px = if buy {
+            eprintln!(
+                "amt={} out={} marginal_px={} final_amm_px={} last_line_px={:?} fee_rate={} rem={}",
+                request.amount,
+                client_tokens.value,
+                marginal_px,
+                amm.get_reversed_amm_px(0)?,
+                last_line_px,
+                fee_rate,
+                remaining_sum.value,
+            );
+
             let final_amm_px = amm.get_reversed_amm_px(0)?;
 
             if amm.k == 0 || amm.a_tokens == 0 {

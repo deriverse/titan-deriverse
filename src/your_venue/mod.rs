@@ -381,18 +381,18 @@ impl Deriverse {
                     }
 
                     if DeriverseAmm::cover_line(amm_px, price, line.price, OrderSide::Ask) {
-                        let (traded_qty, _, traded_fees) = self.order_book.reversed_fill(
-                            &line,
-                            remaining_sum,
-                            fee_rate,
-                            OrderSide::Ask,
-                        )?;
+                        let (traded_qty, traded_mints, traded_fees) = self
+                            .order_book
+                            .reversed_fill(&line, remaining_sum, fee_rate, OrderSide::Ask)?;
 
                         qty = qty.checked_add_capped(traded_qty)?;
+                        remaining_sum = remaining_sum.sub(traded_mints);
 
                         total_fees = total_fees.checked_add_capped(traded_fees)?;
 
-                        remaining_sum = CappedI64::new(0);
+                        if remaining_sum > 0 && amm_px <= price {
+                            remaining_sum = CappedI64::new(0);
+                        }
                     }
 
                     break;

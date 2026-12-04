@@ -72,14 +72,6 @@ fn current_test() -> String {
 /// RPC URL for the suite, or `None` (with a SKIP message) when `SOLANA_RPC_URL`
 /// is unset — so the tests are no-ops on a fresh clone instead of panicking.
 fn rpc_url_or_skip() -> Option<String> {
-    // TEMP(snapshot): replaying never contacts RPC for venue state, so a dummy
-    // URL is enough — `RpcClient::new` does not connect eagerly.
-    if env::var(SNAPSHOT_REPLAY_ENV).is_ok() {
-        return Some(
-            env::var("SOLANA_RPC_URL").unwrap_or_else(|_| "http://127.0.0.1:8899".to_string()),
-        );
-    }
-
     match env::var("SOLANA_RPC_URL") {
         Ok(url) => Some(url),
         Err(_) => {
@@ -90,21 +82,6 @@ fn rpc_url_or_skip() -> Option<String> {
             None
         }
     }
-}
-
-/// TEMP(snapshot): the LiteSVM checks pair a replayed venue with a *live* clock
-/// account, so they need a real endpoint even when the venue state comes from a
-/// file. Skip them under replay unless `SOLANA_RPC_URL` is genuinely set.
-fn simulation_runnable_under_replay() -> bool {
-    if env::var(SNAPSHOT_REPLAY_ENV).is_ok() && env::var("SOLANA_RPC_URL").is_err() {
-        eprintln!(
-            "SKIP {}: replaying a snapshot without SOLANA_RPC_URL — the simulation \
-             needs a live clock account",
-            current_test()
-        );
-        return false;
-    }
-    true
 }
 
 /// Whether every program binary the simulation needs is present in `programs/`.
@@ -179,7 +156,7 @@ fn setup_litesvm(programs: &[Pubkey]) -> (LiteSVM, Keypair) {
     let mut litesvm = LiteSVM::new()
         .with_compute_budget(ComputeBudget {
             compute_unit_limit: 1_400_000,
-            ..ComputeBudget::new_with_defaults(false)
+            ..ComputeBudget::new_with_defaults(true)
         })
         .with_blockhash_check(false)
         .with_sigverify(false)
@@ -217,241 +194,13 @@ async fn sync_clock(cache: &RpcClientCache, litesvm: &mut LiteSVM) {
 
 /// Fetch the pool, build the venue, and bring it to a fully-updated state.
 /// Returns the venue plus the RPC cache it was loaded through (reused for sims).
-
-// ---------------------------------------------------------------------------
-// TEMPORARY: venue account snapshot record/replay.
-//
-// Added to reproduce the `mean_value_theorem` failure against a frozen state
-// instead of a moving market. DELETE this section (and the two call sites in
-// `rpc_url_or_skip` / `build_venue`) once the failure is understood.
-//
-//   record:  VENUE_SNAPSHOT_RECORD=target/venue-snap.json \
-//              cargo test --release --test your_venue -- mean_value_theorem --nocapture
-//   replay:  VENUE_SNAPSHOT_REPLAY=target/venue-snap.json \
-//              cargo test --release --test your_venue -- mean_value_theorem --nocapture
-//
-// Record one test at a time: every test calls `build_venue`, so a whole-suite
-// run would have all eight of them racing to write the same file. Replaying the
-// whole suite is fine and is the point — they all then see one fixed state.
-//
-// The snapshot holds the pool account plus every account
-// `get_required_pubkeys_for_update()` asks for, in that exact order, together
-// with the context slot `getMultipleAccounts` reported. Recording fetches those
-// accounts itself and builds the venue *from the snapshot*, so what is written
-// is byte-for-byte what the quote curve was computed from.
-// ---------------------------------------------------------------------------
-
-const SNAPSHOT_RECORD_ENV: &str = "VENUE_SNAPSHOT_RECORD";
-const SNAPSHOT_REPLAY_ENV: &str = "VENUE_SNAPSHOT_REPLAY";
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SnapAccount {
-    pubkey: String,
-    lamports: u64,
-    owner: String,
-    executable: bool,
-    rent_epoch: u64,
-    /// Hex rather than a JSON byte array: 2x the bytes instead of ~4x, and no
-    /// extra dependency just for a throwaway debug artifact.
-    data_hex: String,
-}
-
-impl SnapAccount {
-    fn capture(pubkey: &Pubkey, account: &Account) -> Self {
-        Self {
-            pubkey: pubkey.to_string(),
-            lamports: account.lamports,
-            owner: account.owner.to_string(),
-            executable: account.executable,
-            rent_epoch: account.rent_epoch,
-            data_hex: to_hex(&account.data),
-        }
-    }
-
-    fn account(&self) -> Account {
-        Account {
-            lamports: self.lamports,
-            data: from_hex(&self.data_hex),
-            owner: self.owner.parse().expect("snapshot: bad owner pubkey"),
-            executable: self.executable,
-            rent_epoch: self.rent_epoch,
-        }
-    }
-
-    fn key(&self) -> Pubkey {
-        self.pubkey.parse().expect("snapshot: bad account pubkey")
-    }
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct VenueSnapshot {
-    /// Context slot reported by the `getMultipleAccounts` that captured
-    /// `accounts` — every one of them is from this slot.
-    slot: u64,
-    /// Which test recorded it, purely for traceability.
-    recorded_by: String,
-    /// Which pool was recorded. Provenance only — the pool account itself is
-    /// served from `accounts` by key, like every other account.
-    pool: String,
-    /// Every account `get_required_pubkeys_for_update()` asked for, in order.
-    /// `accounts[0]` is the instrument account, i.e. the pool itself.
-    accounts: Vec<SnapAccount>,
-}
-
-impl VenueSnapshot {
-    fn load(path: &str) -> Self {
-        let text = std::fs::read_to_string(path)
-            .unwrap_or_else(|e| panic!("snapshot: cannot read {path}: {e}"));
-        serde_json::from_str(&text).unwrap_or_else(|e| panic!("snapshot: cannot parse {path}: {e}"))
-    }
-
-    fn write(&self, path: &str) {
-        if let Some(parent) = Path::new(path).parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let text = serde_json::to_string_pretty(self).expect("snapshot: serialize failed");
-        std::fs::write(path, text).unwrap_or_else(|e| panic!("snapshot: cannot write {path}: {e}"));
-    }
-
-    fn lookup(&self, pubkey: &Pubkey) -> Option<Account> {
-        self.accounts
-            .iter()
-            .find(|a| a.key() == *pubkey)
-            .map(|a| a.account())
-    }
-
-    fn bytes(&self) -> usize {
-        self.accounts.iter().map(|a| a.data_hex.len() / 2).sum()
-    }
-}
-
-// Lets `update_state(&snapshot)` run with no RPC at all.
-#[async_trait::async_trait]
-impl AccountsCache for VenueSnapshot {
-    async fn get_account(
-        &self,
-        pubkey: &Pubkey,
-    ) -> Result<Option<Account>, titan_integration_template::account_caching::AccountCacheError>
-    {
-        Ok(self.lookup(pubkey))
-    }
-
-    async fn get_accounts(
-        &self,
-        pubkeys: &[Pubkey],
-    ) -> Result<Vec<Option<Account>>, titan_integration_template::account_caching::AccountCacheError>
-    {
-        Ok(pubkeys.iter().map(|k| self.lookup(k)).collect())
-    }
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
-}
-
-fn from_hex(text: &str) -> Vec<u8> {
-    assert!(text.len() % 2 == 0, "snapshot: odd-length hex payload");
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("snapshot: bad hex payload"))
-        .collect()
-}
-
 async fn build_venue<V: SuiteVenue>(rpc_url: String, pool: Pubkey) -> (V, RpcClientCache) {
-    // TEMP(snapshot): replay a frozen state, no RPC for venue accounts.
-    if let Ok(path) = env::var(SNAPSHOT_REPLAY_ENV) {
-        let snapshot = VenueSnapshot::load(&path);
-        eprintln!(
-            "{}: replaying {path} (recorded pool {}, slot {}, {} accounts, {} bytes, by {})",
-            current_test(),
-            snapshot.pool,
-            snapshot.slot,
-            snapshot.accounts.len(),
-            snapshot.bytes(),
-            snapshot.recorded_by,
-        );
-
-        // Served by key, not by position: a snapshot of a different market
-        // simply has no entry for this pool, and the remaining accounts are
-        // whatever `update_state` derives from the pool account it does find.
-        let pool_account = snapshot.lookup(&pool).unwrap_or_else(|| {
-            panic!(
-                "{path} holds no account for pool {pool}; it holds:\n  {}",
-                snapshot
-                    .accounts
-                    .iter()
-                    .map(|a| a.pubkey.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n  "),
-            )
-        });
-
-        let mut venue = V::from_account(&pool, &pool_account)
-            .expect("failed to build venue from snapshot pool account");
-        venue
-            .update_state(&snapshot)
-            .await
-            .expect("venue state update failed on snapshot");
-
-        // Only the simulation tests touch this, for the clock account.
-        return (venue, RpcClientCache::new(RpcClient::new(rpc_url)));
-    }
-
-    let rpc = RpcClient::new(rpc_url.clone());
+    let rpc = RpcClient::new(rpc_url);
     let account = rpc
         .get_account(&pool)
         .await
         .expect("failed to fetch pool account");
     let mut venue = V::from_account(&pool, &account).expect("failed to build venue from account");
-
-    // TEMP(snapshot): fetch the state accounts here so the file we write is
-    // exactly what the venue is built from, carrying the slot RPC reported.
-    if let Ok(path) = env::var(SNAPSHOT_RECORD_ENV) {
-        let keys = venue
-            .get_required_pubkeys_for_update()
-            .expect("failed to list required pubkeys");
-        let fetched = rpc
-            .get_multiple_accounts_with_commitment(&keys, rpc.commitment())
-            .await
-            .expect("snapshot fetch failed");
-
-        let mut accounts = Vec::with_capacity(keys.len());
-        for (key, got) in keys.iter().zip(fetched.value.iter()) {
-            let got = got
-                .as_ref()
-                .unwrap_or_else(|| panic!("snapshot: account {key} missing on chain"));
-            accounts.push(SnapAccount::capture(key, got));
-        }
-
-        let snapshot = VenueSnapshot {
-            slot: fetched.context.slot,
-            recorded_by: current_test(),
-            pool: pool.to_string(),
-            accounts,
-        };
-        snapshot.write(&path);
-        eprintln!(
-            "{}: recorded {path} (pool {}, slot {}, {} accounts, {} bytes)",
-            current_test(),
-            snapshot.pool,
-            snapshot.slot,
-            snapshot.accounts.len(),
-            snapshot.bytes(),
-        );
-
-        venue
-            .update_state(&snapshot)
-            .await
-            .expect("venue state update failed on snapshot");
-
-        return (venue, RpcClientCache::new(RpcClient::new(rpc_url)));
-    }
-
     let cache = RpcClientCache::new(rpc);
     venue
         .update_state(&cache)
@@ -628,7 +377,7 @@ pub async fn bound_simulation<V: SuiteVenue>(config: &SuiteConfig) {
     let Some(rpc_url) = rpc_url_or_skip() else {
         return;
     };
-    if !programs_ready(&config.programs) || !simulation_runnable_under_replay() {
+    if !programs_ready(&config.programs) {
         return;
     }
     let (venue, cache) = build_venue::<V>(rpc_url, config.pool).await;
@@ -665,7 +414,7 @@ pub async fn random_samples<V: SuiteVenue>(config: &SuiteConfig) {
     let Some(rpc_url) = rpc_url_or_skip() else {
         return;
     };
-    if !programs_ready(&config.programs) || !simulation_runnable_under_replay() {
+    if !programs_ready(&config.programs) {
         return;
     }
     let (venue, cache) = build_venue::<V>(rpc_url, config.pool).await;
@@ -822,9 +571,6 @@ pub async fn mean_value_theorem<V: SuiteVenue>(config: &SuiteConfig) {
         let input_mint = venue.get_token(in_idx as usize).unwrap().pubkey;
         let output_mint = venue.get_token(out_idx as usize).unwrap().pubkey;
 
-        println!("Input mint: {}", input_mint);
-        println!("Output mint: {}", output_mint);
-
         let grid = geometric_grid(lb, ub, 64);
         for pair in grid.windows(2) {
             let (a, b) = (pair[0], pair[1]);
@@ -840,8 +586,6 @@ pub async fn mean_value_theorem<V: SuiteVenue>(config: &SuiteConfig) {
             if qb.expected_output <= qa.expected_output {
                 continue; // flat step carries no rate information
             }
-            println!("Expected output for {b}: {}", qb.expected_output);
-            println!("Expected output for {a}: {}", qa.expected_output);
 
             let chord = (qb.expected_output - qa.expected_output) as f64 / (b - a) as f64;
             let (price_a, price_b) = (qa.price, qb.price); // f'(a) >= f'(b)

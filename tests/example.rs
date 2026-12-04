@@ -22,8 +22,7 @@ const SPL_CALC_2: Pubkey = pubkey!("ssmbu3KZxgonUtjEMCKspZzxvUQCxAFnyh1rcHUeEDo"
 
 fn config() -> SuiteConfig {
     SuiteConfig {
-        // 3ucNos4NbumPLZNWztqGHNFFgkHeRMBQAVemeeomsUxv Bzc9NZfMqkXR6fz1DBph7BDf9BroyEf6pnzESP7v5iiw
-        pool: pubkey!("58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2"),
+        pool: pubkey!("Bzc9NZfMqkXR6fz1DBph7BDf9BroyEf6pnzESP7v5iiw"),
         programs: vec![RAYDIUM_AMM_PROGRAM_ID, SPL_CALC_1, SPL_CALC_2],
     }
 }

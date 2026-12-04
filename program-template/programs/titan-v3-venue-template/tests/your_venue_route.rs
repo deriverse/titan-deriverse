@@ -5,12 +5,12 @@
 
 mod common;
 
-use common::{run_swap_route, RouteConfig};
+use common::{RouteConfig, run_swap_route};
 use solana_pubkey::Pubkey;
 use titan_integration_template::your_venue::Deriverse;
 
 fn pool() -> Pubkey {
-    Pubkey::from_str_const("8Wk2L1yDovBJifCN1o86X7g7pDcqLau39m6tEsJ9Sheh")
+    Pubkey::from_str_const("3vzgUvXqpqdKH55R4xVcAbThoXt5xusVLojquA3s1YHh")
 }
 
 fn venue_programs() -> Vec<Pubkey> {

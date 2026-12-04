@@ -233,8 +233,7 @@ impl Deriverse {
                 if line.is_none() {
                     if DeriverseAmm::partial_fill(amm_px, price, OrderSide::Ask) {
                         exhausted = true;
-                        let preliminary_qty = amm.get_amm_qty(price, OrderSide::Ask)?;
-                        traded_mints = amm.get_amm_sum(preliminary_qty, OrderSide::Ask)?;
+                        traded_mints = amm.get_reversed_amm_sum(price)?.min(remaining_sum);
                         traded_qty = amm.get_reversed_amm_qty(traded_mints)?;
                         if traded_qty == 0 || traded_mints == 0 {
                             break;
@@ -273,8 +272,8 @@ impl Deriverse {
                     if remaining_sum <= line_sum {
                         if DeriverseAmm::last_line(amm_px, line.price, OrderSide::Ask) {
                             if DeriverseAmm::partial_fill(amm_px, price, OrderSide::Ask) {
-                                traded_qty = amm.get_amm_qty(price, OrderSide::Ask)?;
-                                traded_mints = amm.get_amm_sum(traded_qty, OrderSide::Ask)?;
+                                traded_mints = amm.get_reversed_amm_sum(price)?.min(remaining_sum);
+                                traded_qty = amm.get_reversed_amm_qty(traded_mints)?;
                                 if traded_qty == 0 || traded_mints == 0 {
                                     break;
                                 }
@@ -296,8 +295,8 @@ impl Deriverse {
                             line.price,
                             OrderSide::Ask,
                         ) {
-                            traded_qty = amm.get_amm_qty(price, OrderSide::Ask)?;
-                            traded_mints = amm.get_amm_sum(traded_qty, OrderSide::Ask)?;
+                            traded_mints = amm.get_reversed_amm_sum(price)?.min(remaining_sum);
+                            traded_qty = amm.get_reversed_amm_qty(traded_mints)?;
                             if traded_qty == 0 || traded_mints == 0 {
                                 break;
                             }
@@ -308,8 +307,8 @@ impl Deriverse {
                             amm.a_tokens = amm.a_tokens.checked_sub_capped(traded_qty)?;
                             amm.b_tokens = amm.b_tokens.checked_add_capped(traded_mints)?;
                         } else {
-                            traded_qty = amm.get_amm_qty(line.price, OrderSide::Ask)?;
-                            traded_mints = amm.get_amm_sum(traded_qty, OrderSide::Ask)?;
+                            traded_mints = amm.get_reversed_amm_sum(line.price)?.min(remaining_sum);
+                            traded_qty = amm.get_reversed_amm_qty(traded_mints)?;
                             if traded_qty != 0 && traded_mints != 0 {
                                 remaining_sum = remaining_sum.sub(traded_mints);
                                 qty = qty.checked_add_capped(traded_qty)?;
@@ -381,18 +380,18 @@ impl Deriverse {
                     }
 
                     if DeriverseAmm::cover_line(amm_px, price, line.price, OrderSide::Ask) {
-                        let (traded_qty, _, traded_fees) = self.order_book.reversed_fill(
-                            &line,
-                            remaining_sum,
-                            fee_rate,
-                            OrderSide::Ask,
-                        )?;
+                        let (traded_qty, traded_mints, traded_fees) = self
+                            .order_book
+                            .reversed_fill(&line, remaining_sum, fee_rate, OrderSide::Ask)?;
 
                         qty = qty.checked_add_capped(traded_qty)?;
+                        remaining_sum = remaining_sum.sub(traded_mints);
 
                         total_fees = total_fees.checked_add_capped(traded_fees)?;
 
-                        remaining_sum = CappedI64::new(0);
+                        if remaining_sum > 0 && amm_px <= price {
+                            remaining_sum = CappedI64::new(0);
+                        }
                     }
 
                     break;
@@ -615,10 +614,7 @@ impl Deriverse {
                     "Quote is called on inactive market",
                 )))?
             } else {
-                match last_line_px {
-                    Some(lpx) => final_amm_px.max(lpx),
-                    None => final_amm_px,
-                }
+                final_amm_px
             }
         } else {
             let final_amm_px = amm.get_amm_px(0i64, OrderSide::Bid)?;
@@ -628,10 +624,7 @@ impl Deriverse {
                     "Quote is called on inactive market",
                 )))?
             } else {
-                match last_line_px {
-                    Some(lpx) => final_amm_px.min(lpx),
-                    None => final_amm_px,
-                }
+                final_amm_px
             }
         };
 

@@ -614,6 +614,10 @@ impl Deriverse {
                     "Quote is called on inactive market",
                 )))?
             } else {
+                // match last_line_px {
+                //     Some(lpx) => final_amm_px.max(lpx),
+                //     None => final_amm_px,
+                // }
                 final_amm_px
             }
         } else {
@@ -624,6 +628,11 @@ impl Deriverse {
                     "Quote is called on inactive market",
                 )))?
             } else {
+                // match last_line_px {
+                //     Some(lpx) => final_amm_px.min(lpx),
+                //     None => final_amm_px,
+                // }
+
                 final_amm_px
             }
         };
